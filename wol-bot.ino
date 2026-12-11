@@ -1,33 +1,140 @@
-#include "M5Atom.h"
-#include "WiFiMulti.h"
-#include "WiFiClientSecure.h"
-#include "WiFiUDP.h"
+// Wake-on-LAN Telegram bot for ESP8266, ESP32 and M5Atom.
+//
+// Board selection happens at compile time:
+//   - BOARD_M5ATOM defined   -> M5Atom (RGB LED + front button via the M5Atom library)
+//   - ESP32 otherwise        -> generic ESP32 dev board (single LED + BOOT button)
+//   - ESP8266                -> generic ESP8266 board, e.g. NodeMCU / Wemos D1 mini
+// The PlatformIO environments in platformio.ini set this up for you.
 
-#include "WakeOnLan.h"
-#include "UniversalTelegramBot.h"
-#include "ArduinoJson.h"
+#if defined(BOARD_M5ATOM)
+  #include "M5Atom.h"
+#endif
 
-// LED Colors
-#define WHITE  0xFFFFFF
-#define RED    0x800000
-#define GREEN  0x008000
-#define PURPLE 0x800080
-#define AMBER  0xFF4000
-#define OFF    0x000000
+#if defined(ESP8266)
+  #include <ESP8266WiFi.h>
+  #include <ESP8266WiFiMulti.h>
+  #include <WiFiClientSecure.h>
+#elif defined(ESP32)
+  #include <WiFi.h>
+  #include <WiFiMulti.h>
+  #include <WiFiClientSecure.h>
+#else
+  #error "This sketch supports ESP8266 and ESP32 boards only."
+#endif
 
-// Telegram Bot Token
-#define BOT_TOKEN  "0000000000:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-#define ALLOWED_ID "000000000"
+#include <WiFiUdp.h>
+#include <WakeOnLan.h>
+#include <UniversalTelegramBot.h>
+#include <ArduinoJson.h>
 
-// WiFi configuration
-#define WIFI_SSID ""
-#define WIFI_PASS ""
+// Bot token, allowed user, WiFi and target MAC address live in secrets.h,
+// which is gitignored. Copy secrets.example.h to secrets.h to get started.
+#if __has_include("secrets.h")
+  #include "secrets.h"
+#else
+  #error "secrets.h not found: copy secrets.example.h to secrets.h and fill in your values."
+#endif
 
-// MAC address of the target device
-#define MAC_ADDR "FF:FF:FF:FF:FF:FF"
+
+/* ============================ BOARD CONFIGURATION ============================ */
+// On generic boards these can be overridden with build flags, e.g. -DLED_PIN=5.
+// Set LED_PIN or BUTTON_PIN to -1 to disable it.
+
+#if !defined(BOARD_M5ATOM)
+  #ifndef LED_PIN
+    #define LED_PIN 2            // on-board LED on most ESP32 DevKits and ESP8266 modules
+  #endif
+  #ifndef LED_ACTIVE_LOW
+    #if defined(ESP8266)
+      #define LED_ACTIVE_LOW 1   // ESP-12 on-board LED lights when the pin is LOW
+    #else
+      #define LED_ACTIVE_LOW 0
+    #endif
+  #endif
+  #ifndef BUTTON_PIN
+    #define BUTTON_PIN 0         // BOOT (ESP32) / FLASH (NodeMCU) button, pulls to GND
+  #endif
+#endif
 
 
+/* ============================ STATUS LED / BUTTON ============================ */
+// One set of states for every board. The M5Atom shows them as colours; a plain
+// LED shows "ready" as on, "sending" as a short off-blink and the rest as off.
+
+enum LedState { LED_BOOT, LED_WIFI_OK, LED_READY, LED_SENDING, LED_OFF };
+
+#if defined(BOARD_M5ATOM)
+
+void boardBegin() {
+  // Serial at 115200, no I2C, LED matrix on.
+  M5.begin(true, false, true);
+  delay(25);
+}
+
+void setLed(LedState state) {
+  switch (state) {
+    case LED_BOOT:    M5.dis.drawpix(0, 0x800000); break; // red
+    case LED_WIFI_OK: M5.dis.drawpix(0, 0x008000); break; // green
+    case LED_READY:   M5.dis.drawpix(0, 0xFF4000); break; // amber
+    case LED_SENDING: M5.dis.drawpix(0, 0xFFFFFF); break; // white
+    case LED_OFF:     M5.dis.drawpix(0, 0x000000); break;
+  }
+}
+
+bool buttonPressed() {
+  M5.update();
+  return M5.Btn.wasPressed();
+}
+
+#else
+
+void writeLed(bool on) {
+  if (LED_PIN < 0) return;
+  digitalWrite(LED_PIN, (on != (bool)LED_ACTIVE_LOW) ? HIGH : LOW);
+}
+
+void boardBegin() {
+  Serial.begin(115200);
+  delay(25);
+  if (LED_PIN >= 0) pinMode(LED_PIN, OUTPUT);
+  if (BUTTON_PIN >= 0) pinMode(BUTTON_PIN, INPUT_PULLUP);
+}
+
+void setLed(LedState state) {
+  writeLed(state == LED_READY || state == LED_BOOT);
+}
+
+// Returns true once per press: debounced falling edge on an active-low button.
+bool buttonPressed() {
+  if (BUTTON_PIN < 0) return false;
+  static bool lastStable = HIGH;
+  static bool lastRead = HIGH;
+  static unsigned long lastChange = 0;
+
+  bool reading = digitalRead(BUTTON_PIN);
+  if (reading != lastRead) {
+    lastRead = reading;
+    lastChange = millis();
+  }
+  if (millis() - lastChange > 30 && reading != lastStable) {
+    lastStable = reading;
+    return lastStable == LOW;
+  }
+  return false;
+}
+
+#endif
+
+
+/* ================================== GLOBALS ================================== */
+
+#if defined(ESP8266)
+ESP8266WiFiMulti wifiMulti;
+X509List telegramCert(TELEGRAM_CERTIFICATE_ROOT);
+#else
 WiFiMulti wifiMulti;
+#endif
+
 WiFiClientSecure secured_client;
 WiFiUDP UDP;
 WakeOnLan WOL(UDP);
@@ -38,10 +145,10 @@ unsigned long bot_lasttime; // last time messages' scan has been done
 
 
 void sendWOL() {
-  M5.dis.drawpix(0, WHITE);
+  setLed(LED_SENDING);
   WOL.sendMagicPacket(MAC_ADDR); // send WOL on default port (9)
   delay(300);
-  M5.dis.drawpix(0, AMBER);
+  setLed(LED_READY);
 }
 
 
@@ -52,7 +159,7 @@ void handleNewMessages(int numNewMessages) {
   for (int i = 0; i < numNewMessages; i++) {
     Serial.println(bot.messages[i].from_id);
     if (bot.messages[i].from_id != ALLOWED_ID) continue;
-    
+
     String chat_id = bot.messages[i].chat_id;
     String text = bot.messages[i].text;
 
@@ -63,10 +170,10 @@ void handleNewMessages(int numNewMessages) {
       sendWOL();
       bot.sendMessage(chat_id, "Magic Packet sent!", "");
     } else if (text == "/ledon") {
-      M5.dis.drawpix(0, AMBER); // turn the LED on
+      setLed(LED_READY);
       bot.sendMessage(chat_id, "Led is ON.", "");
     } else if (text == "/ledoff") {
-      M5.dis.drawpix(0, OFF); // turn the LED off)
+      setLed(LED_OFF);
       bot.sendMessage(chat_id, "Led is OFF.", "");
     } else if (text == "/ping") {
       bot.sendMessage(chat_id, "Pong.", "");
@@ -85,30 +192,35 @@ void handleNewMessages(int numNewMessages) {
 
 /* =================================== SETUP =================================== */
 
-void setup(){
-  // Configure WiFI
+void setup() {
+  boardBegin();
+  setLed(LED_BOOT);
+  delay(100);
+
+  WiFi.mode(WIFI_STA);
   wifiMulti.addAP(WIFI_SSID, WIFI_PASS);
-  // Clear the serial port buffer and set the serial port baud rate to 115200.
-  // Do not Initialize I2C. Initialize the LED matrix.
-  M5.begin(true, false, true); delay(25);
-    
-  M5.dis.drawpix(0, RED); delay(100);
 
   // Add root certificate for api.telegram.org
+#if defined(ESP8266)
+  secured_client.setTrustAnchors(&telegramCert);
+#else
   secured_client.setCACert(TELEGRAM_CERTIFICATE_ROOT);
+#endif
 
-  Serial.print("Connecting to WiFI...");
-  while ((wifiMulti.run() != WL_CONNECTED)) { // wait for WiFi connection.
+  Serial.print("Connecting to WiFi...");
+  while (wifiMulti.run() != WL_CONNECTED) { // wait for WiFi connection
     delay(500);
     Serial.print(".");
   }
   Serial.println("OK");
 
   // Attention: 255.255.255.255 is denied in some networks
-  WOL.calculateBroadcastAddress(WiFi.localIP(), WiFi.subnetMask()); 
+  WOL.calculateBroadcastAddress(WiFi.localIP(), WiFi.subnetMask());
 
-  M5.dis.drawpix(0, GREEN); delay(100);
-    
+  setLed(LED_WIFI_OK);
+  delay(100);
+
+  // TLS certificate validation needs the correct time.
   Serial.print("Retrieving time...");
   configTime(0, 0, "pool.ntp.org"); // get UTC time via NTP
   time_t now = time(nullptr);
@@ -118,16 +230,16 @@ void setup(){
     now = time(nullptr);
   }
   Serial.println(now);
-  
-  M5.dis.drawpix(0, AMBER); delay(100);
+
+  setLed(LED_READY);
 }
 
 
-/* =================================== LOOP =================================== */
+/* =================================== LOOP ==================================== */
 
 void loop() {
   // Send WoL on button press
-  if (M5.Btn.wasPressed()) sendWOL();
+  if (buttonPressed()) sendWOL();
 
   if (millis() - bot_lasttime > BOT_MTBS) {
     int numNewMessages = bot.getUpdates(bot.last_message_received + 1);
@@ -140,5 +252,4 @@ void loop() {
   }
 
   delay(10);
-  M5.update();
 }
