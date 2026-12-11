@@ -15,10 +15,11 @@ This is a sketch for **ESP8266** and **ESP32** boards, including the **M5Atom**.
 | Board | PlatformIO env | Status LED | Button |
 |---|---|---|---|
 | Generic ESP32 dev board | `esp32dev` | GPIO2 | BOOT (GPIO0) |
+| ESP32-S3 DevKitC-1 | `esp32s3` | RGB LED (GPIO48) | BOOT (GPIO0) |
 | Generic ESP8266 (NodeMCU, D1 mini) | `esp8266` | GPIO2, active low | FLASH (GPIO0) |
 | M5Atom | `m5stack-atom` | RGB LED | front button |
 
-On generic boards the pins can be changed with build flags (`-DLED_PIN=5 -DBUTTON_PIN=4`); set either to `-1` to disable it.
+On generic boards the pins can be changed with build flags (`-DLED_PIN=5 -DBUTTON_PIN=4`); set either to `-1` to disable it. Boards with an addressable RGB LED can use `-DRGB_LED_PIN=<pin>` instead (ESP32 only; DevKitC-1 v1.1 boards have it on GPIO38).
 
 🪙 You can keep it running for about **1$** in electricity per year, the power consumption is less than half a watt.
 
@@ -39,6 +40,7 @@ Libraries are installed automatically. Pick the environment for your board:
 
 ```bash
 pio run -e esp32dev -t upload -t monitor
+pio run -e esp32s3 -t upload -t monitor
 pio run -e esp8266 -t upload -t monitor
 pio run -e m5stack-atom -t upload -t monitor
 ```

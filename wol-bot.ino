@@ -39,8 +39,17 @@
 /* ============================ BOARD CONFIGURATION ============================ */
 // On generic boards these can be overridden with build flags, e.g. -DLED_PIN=5.
 // Set LED_PIN or BUTTON_PIN to -1 to disable it.
+// Boards with an addressable RGB LED (e.g. ESP32-S3 DevKit) can set
+// -DRGB_LED_PIN=48 instead to get the same colours as the M5Atom (ESP32 only).
+
+#if defined(RGB_LED_PIN) && defined(ESP8266)
+  #error "RGB_LED_PIN is only supported on ESP32 boards."
+#endif
 
 #if !defined(BOARD_M5ATOM)
+  #if defined(RGB_LED_PIN) && !defined(LED_PIN)
+    #define LED_PIN -1           // the RGB LED replaces the plain LED
+  #endif
   #ifndef LED_PIN
     #define LED_PIN 2            // on-board LED on most ESP32 DevKits and ESP8266 modules
   #endif
@@ -101,6 +110,16 @@ void boardBegin() {
 }
 
 void setLed(LedState state) {
+#if defined(RGB_LED_PIN)
+  // Kept dim: these pixels are very bright at full power.
+  switch (state) {
+    case LED_BOOT:    neopixelWrite(RGB_LED_PIN, 32, 0, 0);   break; // red
+    case LED_WIFI_OK: neopixelWrite(RGB_LED_PIN, 0, 32, 0);   break; // green
+    case LED_READY:   neopixelWrite(RGB_LED_PIN, 32, 8, 0);   break; // amber
+    case LED_SENDING: neopixelWrite(RGB_LED_PIN, 32, 32, 32); break; // white
+    case LED_OFF:     neopixelWrite(RGB_LED_PIN, 0, 0, 0);    break;
+  }
+#endif
   writeLed(state == LED_READY || state == LED_BOOT);
 }
 
@@ -213,6 +232,11 @@ void setup() {
     Serial.print(".");
   }
   Serial.println("OK");
+  Serial.print("IP: ");
+  Serial.print(WiFi.localIP());
+  Serial.print("  RSSI: ");
+  Serial.print(WiFi.RSSI());
+  Serial.println(" dBm"); // above -70 is fine, below -80 is unreliable
 
   // Attention: 255.255.255.255 is denied in some networks
   WOL.calculateBroadcastAddress(WiFi.localIP(), WiFi.subnetMask());
@@ -222,11 +246,17 @@ void setup() {
 
   // TLS certificate validation needs the correct time.
   Serial.print("Retrieving time...");
-  configTime(0, 0, "pool.ntp.org"); // get UTC time via NTP
+  configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com"); // UTC via NTP
   time_t now = time(nullptr);
+  unsigned long ntpStart = millis();
   while (now < 24 * 3600) {
+    if (millis() - ntpStart > 30000) {
+      Serial.println(" timed out, restarting");
+      delay(1000);
+      ESP.restart();
+    }
     Serial.print(".");
-    delay(150);
+    delay(500);
     now = time(nullptr);
   }
   Serial.println(now);
