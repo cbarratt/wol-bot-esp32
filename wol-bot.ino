@@ -14,10 +14,12 @@
   #include <ESP8266WiFi.h>
   #include <ESP8266WiFiMulti.h>
   #include <WiFiClientSecure.h>
+  #include <ESP8266httpUpdate.h>
 #elif defined(ESP32)
   #include <WiFi.h>
   #include <WiFiMulti.h>
   #include <WiFiClientSecure.h>
+  #include <HTTPUpdate.h>
 #else
   #error "This sketch supports ESP8266 and ESP32 boards only."
 #endif
@@ -162,12 +164,98 @@ const unsigned long BOT_MTBS = 1000; // mean time between scan messages
 UniversalTelegramBot bot(BOT_TOKEN, secured_client);
 unsigned long bot_lasttime; // last time messages' scan has been done
 
+// Build timestamp, reported by /version so you can tell an OTA update took.
+const char FW_VERSION[] = __DATE__ " " __TIME__;
+
+// A firmware update requested over Telegram. It runs from loop() once every
+// pending message has been acknowledged, so the bot doesn't see the same
+// /update message again after rebooting and flash in a loop.
+String pendingUpdateUrl;
+String pendingUpdateChat;
+time_t bootTime = 0; // set once NTP has synced
+
 
 void sendWOL() {
   setLed(LED_SENDING);
   WOL.sendMagicPacket(MAC_ADDR); // send WOL on default port (9)
   delay(300);
   setLed(LED_READY);
+}
+
+
+String chipName() {
+#if defined(ESP8266)
+  return "ESP8266";
+#else
+  return ESP.getChipModel();
+#endif
+}
+
+
+// Downloads the firmware from Telegram and flashes it to the inactive OTA
+// slot. The running firmware is only replaced if the whole image downloads
+// and verifies, so a failed update leaves the current one in place.
+void runFirmwareUpdate() {
+  String url = pendingUpdateUrl;   // contains the bot token: never log it
+  String chat_id = pendingUpdateChat;
+  pendingUpdateUrl = "";
+  pendingUpdateChat = "";
+
+  setLed(LED_SENDING);
+  Serial.println("OTA: downloading firmware");
+
+  // Reuse the bot's TLS client: a second one doesn't fit in ESP8266 RAM.
+  secured_client.stop();
+
+#if defined(ESP8266)
+  ESPhttpUpdate.rebootOnUpdate(false);
+  t_httpUpdate_return result = ESPhttpUpdate.update(secured_client, url);
+  String error = ESPhttpUpdate.getLastErrorString();
+#else
+  httpUpdate.rebootOnUpdate(false);
+  httpUpdate.setLedPin(-1);
+  t_httpUpdate_return result = httpUpdate.update(secured_client, url);
+  String error = httpUpdate.getLastErrorString();
+#endif
+
+  if (result == HTTP_UPDATE_OK) {
+    Serial.println("OTA: success, rebooting");
+    bot.sendMessage(chat_id, "Update flashed. Rebooting, send /version in a moment to check.", "");
+    delay(1000);
+    ESP.restart();
+  } else {
+    Serial.print("OTA: failed: ");
+    Serial.println(error);
+    bot.sendMessage(chat_id, "Update failed, still running the old firmware: " + error, "");
+    setLed(LED_READY);
+  }
+}
+
+
+void handleDocument(int i) {
+  const telegramMessage &msg = bot.messages[i];
+  String caption = msg.file_caption;
+  caption.trim();
+
+  if (caption != "/update") {
+    bot.sendMessage(msg.chat_id, "To update the firmware, send the .bin file with the caption /update", "");
+    return;
+  }
+  // Backstop against an update loop: if Telegram redelivers the /update file
+  // after the reboot, it predates this boot and is ignored.
+  if (msg.date.toInt() < bootTime) {
+    Serial.println("OTA: ignoring update request from before this boot");
+    return;
+  }
+  if (!msg.file_name.endsWith(".bin")) {
+    bot.sendMessage(msg.chat_id, "That isn't a .bin firmware file.", "");
+    return;
+  }
+
+  pendingUpdateUrl = msg.file_path;
+  pendingUpdateChat = msg.chat_id;
+  bot.sendMessage(msg.chat_id,
+                  "Updating from " + msg.file_name + " (" + String(msg.file_size / 1024) + " KB)...", "");
 }
 
 
@@ -179,13 +267,22 @@ void handleNewMessages(int numNewMessages) {
     Serial.println(bot.messages[i].from_id);
     if (bot.messages[i].from_id != ALLOWED_ID) continue;
 
+    // Files are handled on their own: the library doesn't clear `text` on file
+    // messages, so a stale command could otherwise run again.
+    if (bot.messages[i].hasDocument) {
+      handleDocument(i);
+      continue;
+    }
+
     String chat_id = bot.messages[i].chat_id;
     String text = bot.messages[i].text;
 
     String from_name = bot.messages[i].from_name;
     if (from_name == "") from_name = "Guest";
 
-    if (text == "/wol") {
+    if (text == "/version") {
+      bot.sendMessage(chat_id, "Firmware built " + String(FW_VERSION) + " for " + chipName() + ".", "");
+    } else if (text == "/wol") {
       sendWOL();
       bot.sendMessage(chat_id, "Magic Packet sent!", "");
     } else if (text == "/ledon") {
@@ -203,6 +300,8 @@ void handleNewMessages(int numNewMessages) {
       welcome += "/ledoff : Switch the Led OFF\n";
       welcome += "/wol : Send the Magic Packet\n";
       welcome += "/ping : Check the bot status\n";
+      welcome += "/version : Show the firmware build\n\n";
+      welcome += "To update the firmware, send the .bin file with the caption /update\n";
       bot.sendMessage(chat_id, welcome, "Markdown");
     }
   }
@@ -260,6 +359,9 @@ void setup() {
     now = time(nullptr);
   }
   Serial.println(now);
+  bootTime = now;
+  Serial.print("Firmware: ");
+  Serial.println(FW_VERSION);
 
   setLed(LED_READY);
 }
@@ -279,6 +381,9 @@ void loop() {
       numNewMessages = bot.getUpdates(bot.last_message_received + 1);
     }
     bot_lasttime = millis();
+
+    // Every message is acknowledged at this point, so it's safe to reboot.
+    if (pendingUpdateUrl.length()) runFirmwareUpdate();
   }
 
   delay(10);

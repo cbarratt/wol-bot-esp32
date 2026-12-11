@@ -59,6 +59,17 @@ pio run -e m5stack-atom -t upload -t monitor
 - Use `/start` to get a list of the available commands
 - Use the `/wol` command or press the button on the board to turn on your PC
 - Use the `/ping` command to check if the bot is online
+- Use the `/version` command to see when the running firmware was built
+
+## 🔄 Firmware updates over Telegram
+
+Once the bot is running you can update it without a USB cable:
+
+1. Build the firmware for your board, e.g. `pio run -e esp32s3`. The image is at `.pio/build/<env>/firmware.bin`.
+2. Send that `.bin` to the bot **as a file**, with the caption `/update`.
+3. The bot downloads it from Telegram, flashes it and reboots. Send `/version` afterwards to check the new build time.
+
+Only `ALLOWED_ID` can update the bot. The new image is written to the spare OTA slot, so a failed or interrupted download leaves the current firmware running. Make sure you send the image built for **your board's** environment, and that the new build still has working WiFi and Telegram settings in `secrets.h`: if the new firmware can't get online, you'll need USB to recover it.
 
 ## ✅ TODO List
 
@@ -66,3 +77,4 @@ pio run -e m5stack-atom -t upload -t monitor
 - [x] Keep credentials out of the sketch (`secrets.h`)
 - [ ] Store network configuration in EEPROM
 - [ ] Add configuration commands to Telegram bot
+- [x] Firmware updates over Telegram (`/update`)
