@@ -1,3 +1,5 @@
 .pio/
 .vscode/
 secrets.h
+esphome/secrets.yaml
+esphome/.esphome/

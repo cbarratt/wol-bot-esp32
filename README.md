@@ -71,6 +71,27 @@ Once the bot is running you can update it without a USB cable:
 
 Only `ALLOWED_ID` can update the bot. The new image is written to the spare OTA slot, so a failed or interrupted download leaves the current firmware running. Make sure you send the image built for **your board's** environment, and that the new build still has working WiFi and Telegram settings in `secrets.h`: if the new firmware can't get online, you'll need USB to recover it.
 
+## 🌐 ESPHome + Tailscale version (ESP32-S3)
+
+The [`esphome/`](esphome/) folder has an alternative firmware for ESP32-S3 boards with PSRAM. Instead of a Telegram bot, the board joins your [Tailscale](https://tailscale.com) tailnet with [esphome-tailscale](https://github.com/Csontikka/esphome-tailscale), and serves a password-protected web UI with a **Wake PC** button that you can open from any of your Tailscale devices. It also works with Home Assistant.
+
+Needs an ESP32-S3 with PSRAM (configured for N16R8: 16 MB flash, 8 MB octal PSRAM) and [ESPHome](https://esphome.io) 2026.11 or newer (`pipx install esphome`). Tailnet Lock is not supported.
+
+1. Copy `esphome/secrets.example.yaml` to `esphome/secrets.yaml` and fill it in. For `tailscale_auth_key`, generate a key in the Tailscale admin console under *Settings → Keys* with **Reusable** on, **Ephemeral** off and **Pre-approved** on.
+2. Flash over USB the first time:
+   ```bash
+   cd esphome
+   esphome run wol-bot.yaml --device /dev/cu.usbmodemXXXX
+   ```
+3. When the device shows up in the Tailscale admin console as `wol-bot`, open its menu and choose **Disable key expiry**, then reboot it. Otherwise it drops off the tailnet after 180 days.
+4. Open `http://wol-bot/` (MagicDNS) or `http://100.x.y.z/` from any tailnet device and log in as `admin` with your `web_password`.
+5. Set `tailscale_ip` in `secrets.yaml` to the device's Tailscale IP. After that, `esphome run wol-bot.yaml` (OTA) and `esphome logs wol-bot.yaml` work over the tailnet from anywhere. A new firmware has to run for about a minute before it's kept; reset it sooner and it rolls back to the previous one.
+6. Optional: add it to Home Assistant with the ESPHome integration (host = LAN or Tailscale IP, key = `api_encryption_key`) to get a **Wake PC** button for dashboards and automations.
+
+The on-board RGB LED shows the status: **pulsing white** while connecting to WiFi, **solid green** when connected, **solid red** if it isn't connected after 30 seconds (it keeps retrying), and a **blue blink** when a wake packet is sent.
+
+Don't re-flash with web.esphome.io: it erases the stored Tailscale identity, so the device registers as a new machine with a new IP.
+
 ## ✅ TODO List
 
 - [ ] Refactor code
