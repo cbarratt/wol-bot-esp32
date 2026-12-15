@@ -92,6 +92,26 @@ The on-board RGB LED shows the status: **pulsing white** while connecting to WiF
 
 Don't re-flash with web.esphome.io: it erases the stored Tailscale identity, so the device registers as a new machine with a new IP.
 
+If your tailnet has more than 16 devices, raise `max_peers` (it's set to 64 here). Otherwise peers beyond the limit, including Home Assistant, can't reach the board.
+
+Bluetooth doesn't work alongside Tailscale on this board. With `esp32_ble_tracker`/`bluetooth_proxy` enabled, the board kept receiving WireGuard handshakes but never answered them, while LAN access kept working. For a Bluetooth-driven power button, use the Raspberry Pi below.
+
+## 🍓 PC without Ethernet: SwitchBot + Raspberry Pi
+
+Wake-on-LAN needs a wired PC. For a Wi-Fi-only PC, the [`pi/`](pi/) folder turns a Raspberry Pi Zero 2 W on Tailscale into a remote power button. It presses a [SwitchBot Bot](https://www.switch-bot.com/products/switchbot-bot) stuck on the PC's power button over Bluetooth. You don't need a SwitchBot hub or the SwitchBot cloud.
+
+1. Flash Raspberry Pi OS Lite (64-bit) with Wi-Fi and SSH set up, install Tailscale (`curl -fsSL https://tailscale.com/install.sh | sudo sh`, then `sudo tailscale up --hostname=wol-pi`), and turn off key expiry for it in the Tailscale admin console.
+2. Install the service:
+   ```bash
+   sudo apt install python3-bleak
+   sudo install -d /opt/wol-pi && sudo install -m 755 pi/switchbot_press.py /opt/wol-pi/
+   sudo install -m 600 pi/wol-pi.env.example /etc/wol-pi.env   # then edit it
+   sudo install -m 644 pi/wol-pi.service /etc/systemd/system/
+   sudo systemctl enable --now wol-pi
+   ```
+3. With the Bot nearby, run `sudo python3 /opt/wol-pi/switchbot_press.py scan`, put its address in `BOT_MAC` in `/etc/wol-pi.env`, and run `sudo systemctl restart wol-pi`. Don't set a password on the Bot in the SwitchBot app, because the script doesn't support password-protected Bots.
+4. Open `http://wol-pi:8080/` from any tailnet device and press **Press**. You can also run `ssh wol-pi sudo python3 /opt/wol-pi/switchbot_press.py press`. The page only listens on the Pi's Tailscale IP.
+
 ## ✅ TODO List
 
 - [ ] Refactor code

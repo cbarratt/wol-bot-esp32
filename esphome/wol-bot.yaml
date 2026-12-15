@@ -38,6 +38,9 @@ packages:
 tailscale:
   auth_key: !secret tailscale_auth_key
   hostname: wol-bot
+  # Peer table size (1-64, ~1 KB each, in PSRAM). The default of 16 is too small
+  # for a tailnet with many devices: peers that don't get a slot can't reach it.
+  max_peers: 64
   # Pick the lowest-latency DERP relay instead of the default (Frankfurt).
   netcheck_override: true
 
@@ -62,6 +65,11 @@ logger:
 api:
   encryption:
     key: !secret api_encryption_key
+
+# No Bluetooth here: enabling esp32_ble_tracker/bluetooth_proxy (even at ~10%
+# scan duty) stopped Tailscale working. The board still took WireGuard
+# handshakes but never answered them, while LAN access kept working. For a
+# Bluetooth (SwitchBot) power button, use the Raspberry Pi setup in ../pi/.
 
 ota:
   - platform: esphome

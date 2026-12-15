@@ -3,3 +3,4 @@
 secrets.h
 esphome/secrets.yaml
 esphome/.esphome/
+pi/wol-pi.env

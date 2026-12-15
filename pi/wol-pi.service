@@ -1,0 +1,14 @@
+[Unit]
+Description=SwitchBot PC power button web service
+After=network-online.target bluetooth.target tailscaled.service
+Wants=network-online.target bluetooth.target
+
+[Service]
+EnvironmentFile=/etc/wol-pi.env
+ExecStart=/usr/bin/python3 /opt/wol-pi/switchbot_press.py serve
+Restart=always
+RestartSec=5
+# Binding to the Tailscale IP fails until tailscaled has it; Restart covers that.
+
+[Install]
+WantedBy=multi-user.target
